@@ -1,0 +1,169 @@
+# Zephyr development image for STM32 (ARM) targets
+
+# Settings
+ARG DEBIAN_VERSION=stable-20241016-slim
+ARG PASSWORD="zephyr"
+ARG ZEPHYR_RTOS_VERSION=v4.5.0
+ARG ZEPHYR_SDK_VERSION=1.0.1
+ARG VS_CODE_SERVER_VERSION=4.93.1
+ARG VS_CODE_SERVER_PORT=8800
+ARG VS_CODE_EXT_CPPTOOLS_VERSION=1.22.10
+ARG VS_CODE_EXT_HEX_EDITOR_VERSION=1.11.1
+ARG VS_CODE_EXT_CMAKETOOLS_VERSION=1.19.52
+ARG VS_CODE_EXT_NRF_DEVICETREE_VERSION=2024.9.26
+ARG STM32_TOOLCHAIN="arm-zephyr-eabi"
+ARG WGET_ARGS="-q --show-progress --progress=bar:force:noscroll"
+ARG VIRTUAL_ENV=/opt/venv
+
+#-------------------------------------------------------------------------------
+# Base Image and Dependencies
+
+FROM debian:${DEBIAN_VERSION}
+
+ARG PASSWORD
+ARG ZEPHYR_RTOS_VERSION
+ARG ZEPHYR_SDK_VERSION
+ARG VS_CODE_SERVER_VERSION
+ARG VS_CODE_SERVER_PORT
+ARG VS_CODE_EXT_CPPTOOLS_VERSION
+ARG VS_CODE_EXT_HEX_EDITOR_VERSION
+ARG VS_CODE_EXT_CMAKETOOLS_VERSION
+ARG VS_CODE_EXT_NRF_DEVICETREE_VERSION
+ARG STM32_TOOLCHAIN
+ARG WGET_ARGS
+ARG VIRTUAL_ENV
+ARG TARGETARCH
+
+SHELL ["/bin/bash", "-c"]
+
+RUN case "${TARGETARCH}" in \
+      amd64) SDK_ARCH="x86-64"; HOST_ARCH="x86_64" ;; \
+      arm64) SDK_ARCH="aarch64"; HOST_ARCH="aarch64" ;; \
+      *) echo "Unsupported architecture: ${TARGETARCH}"; exit 1 ;; \
+    esac && \
+    echo "Building for TARGETARCH=${TARGETARCH} (SDK_ARCH=${SDK_ARCH}, HOST_ARCH=${HOST_ARCH})"
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get -y update && \
+    apt-get install --no-install-recommends -y \
+        ca-certificates \
+        ccache \
+        curl \
+        device-tree-compiler \
+        dos2unix \
+        file \
+        git \
+        build-essential \
+        cmake \
+        ninja-build \
+        gperf \
+        locales \
+        mc \
+        nano \
+        openssh-server \
+        python3 \
+        python3-pip \
+        python3-venv \
+        vim \
+        wget \
+        xz-utils && \
+    echo "root:${PASSWORD}" | chpasswd && \
+    python3 -m venv ${VIRTUAL_ENV} && \
+    ${VIRTUAL_ENV}/bin/pip install --no-cache-dir west && \
+    mkdir -p /workspace /opt/toolchains /var/run/sshd && \
+    chmod 0755 /var/run/sshd && \
+    sed -i 's/#PermitRootLogin prohibit-password/PermitRootLogin yes/' /etc/ssh/sshd_config && \
+    sed -i 's/#PasswordAuthentication yes/PasswordAuthentication yes/' /etc/ssh/sshd_config && \
+    apt-get clean -y && \
+    apt-get autoremove --purge -y && \
+    rm -rf /var/lib/apt/lists/*
+
+ENV VIRTUAL_ENV=${VIRTUAL_ENV}
+ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
+EXPOSE 22
+
+#-------------------------------------------------------------------------------
+# Zephyr RTOS & STM32 Modules
+
+ENV ZEPHYR_RTOS_VERSION=${ZEPHYR_RTOS_VERSION}
+
+RUN git clone --depth 1 --branch ${ZEPHYR_RTOS_VERSION} https://github.com/zephyrproject-rtos/zephyr.git /opt/toolchains/zephyr && \
+    pip install --no-cache-dir -r /opt/toolchains/zephyr/scripts/requirements-base.txt
+
+# Provide a west.yml scoped to STM32 (cmsis + hal_stm32) in scripts/stm32/west.yml
+COPY scripts/stm32/west.yml /opt/toolchains/zephyr/west.yml
+
+RUN cd /opt/toolchains && \
+    west init -l zephyr && \
+    west update --narrow -o=--depth=1
+
+#-------------------------------------------------------------------------------
+# Zephyr SDK (Minimal + ARM Toolchain + Host Tools)
+
+ENV ZEPHYR_SDK_VERSION=${ZEPHYR_SDK_VERSION}
+ENV ZEPHYR_SDK_INSTALL_DIR=/opt/toolchains/zephyr-sdk-${ZEPHYR_SDK_VERSION}
+
+RUN case "${TARGETARCH}" in \
+      amd64) SDK_ARCH="x86-64"; HOST_ARCH="x86_64" ;; \
+      arm64) SDK_ARCH="aarch64"; HOST_ARCH="aarch64" ;; \
+    esac && \
+    BASE_URL="https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v${ZEPHYR_SDK_VERSION}" && \
+    mkdir -p "${ZEPHYR_SDK_INSTALL_DIR}" && \
+    cd /tmp && \
+    wget ${WGET_ARGS} "${BASE_URL}/zephyr-sdk-${ZEPHYR_SDK_VERSION}_linux-${SDK_ARCH}_minimal.tar.xz" && \
+    tar -xf "zephyr-sdk-${ZEPHYR_SDK_VERSION}_linux-${SDK_ARCH}_minimal.tar.xz" -C /opt/toolchains && \
+    wget ${WGET_ARGS} "${BASE_URL}/toolchain_gnu_linux-${SDK_ARCH}_${STM32_TOOLCHAIN}.tar.xz" && \
+    tar -xf "toolchain_gnu_linux-${SDK_ARCH}_${STM32_TOOLCHAIN}.tar.xz" -C "${ZEPHYR_SDK_INSTALL_DIR}" && \
+    wget ${WGET_ARGS} "${BASE_URL}/hosttools_linux-${HOST_ARCH}.tar.xz" && \
+    tar -xf "hosttools_linux-${HOST_ARCH}.tar.xz" -C "${ZEPHYR_SDK_INSTALL_DIR}" && \
+    cd "${ZEPHYR_SDK_INSTALL_DIR}" && \
+    if ls zephyr-sdk-*-hosttools-standalone-*.sh 1>/dev/null 2>&1; then \
+        bash zephyr-sdk-*-hosttools-standalone-*.sh -y -d .; \
+    fi && \
+    rm -rf /tmp/*
+
+#-------------------------------------------------------------------------------
+# VS Code Server & Extensions (kept for parity with your ESP32 image)
+
+ENV VS_CODE_SERVER_VERSION=${VS_CODE_SERVER_VERSION}
+ENV VS_CODE_SERVER_PORT=${VS_CODE_SERVER_PORT}
+
+RUN cd /tmp && \
+    wget ${WGET_ARGS} https://code-server.dev/install.sh && \
+    chmod +x install.sh && \
+    bash install.sh --version ${VS_CODE_SERVER_VERSION} && \
+    case "${TARGETARCH}" in \
+      amd64) CPPTOOLS_ARCH="linux-x64" ;; \
+      arm64) CPPTOOLS_ARCH="linux-arm64" ;; \
+    esac && \
+    wget ${WGET_ARGS} "https://github.com/microsoft/vscode-cpptools/releases/download/v${VS_CODE_EXT_CPPTOOLS_VERSION}/cpptools-${CPPTOOLS_ARCH}.vsix" -O cpptools.vsix && \
+    wget ${WGET_ARGS} "https://github.com/microsoft/vscode-cmake-tools/releases/download/v${VS_CODE_EXT_CMAKETOOLS_VERSION}/cmake-tools.vsix" -O cmake-tools.vsix && \
+    wget --compression=gzip ${WGET_ARGS} "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/ms-vscode/vsextensions/hexeditor/${VS_CODE_EXT_HEX_EDITOR_VERSION}/vspackage" -O hexeditor.vsix && \
+    wget --compression=gzip ${WGET_ARGS} "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/nordic-semiconductor/vsextensions/nrf-devicetree/${VS_CODE_EXT_NRF_DEVICETREE_VERSION}/vspackage" -O nordic-semiconductor.nrf-devicetree.vsix && \
+    code-server --install-extension cpptools.vsix && \
+    code-server --install-extension cmake-tools.vsix && \
+    code-server --install-extension hexeditor.vsix && \
+    code-server --install-extension nordic-semiconductor.nrf-devicetree.vsix && \
+    rm -rf /tmp/*
+
+COPY scripts/zephyr.code-workspace /zephyr.code-workspace
+
+#-------------------------------------------------------------------------------
+# Locale, Environment & Entrypoint
+
+RUN sed -i '/^#.*en_US.UTF-8/s/^#//' /etc/locale.gen && \
+    locale-gen en_US.UTF-8 && \
+    update-locale LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+
+ENV LANG=en_US.UTF-8
+ENV LC_ALL=en_US.UTF-8
+ENV MC_SKIN=dark
+ENV ZEPHYR_TOOLCHAIN_VARIANT=zephyr
+
+RUN echo "source ${VIRTUAL_ENV}/bin/activate" >> /root/.bashrc && \
+    echo "source /opt/toolchains/zephyr/zephyr-env.sh" >> /root/.bashrc
+
+COPY scripts/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh && dos2unix /entrypoint.sh
+ENTRYPOINT ["/entrypoint.sh"]

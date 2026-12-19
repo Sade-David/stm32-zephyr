@@ -1,0 +1,23 @@
+{
+  "folders": [
+    {
+      "name": "STM32 Zephyr Workspace",
+      "path": "/workspace"
+    }
+  ],
+  "settings": {
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
+    "files.associations": {
+      "*.overlay": "dts",
+      "*.dtsi": "dts"
+    },
+    "files.watcherExclude": {
+      "**/build/**": true,
+      "**/.west/**": true
+    },
+    "search.exclude": {
+      "**/build/**": true,
+      "**/.west/**": true
+    }
+  }
+}

@@ -1,0 +1,16 @@
+manifest:
+  self:
+    path: zephyr
+    west-commands: scripts/west-commands.yml
+    import:
+      name-allowlist:
+        - cmsis
+        - hal_stm32
+        - fatfs
+        - littlefs
+        - mbedtls
+        - mcuboot
+        - picolibc
+        - segger
+        - lvgl
+        - loramac-node

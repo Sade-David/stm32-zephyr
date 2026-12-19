@@ -1,0 +1,2 @@
+Set-Location D:\Data\zephyr\stm32-zephyr\docker
+docker build -t zephyr-stm32:latest -f .\Dockerfile.stm32 .
